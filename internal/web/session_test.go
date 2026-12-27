@@ -12,6 +12,10 @@ import (
 	"github.com/gfriloux/dragonsword-save-editor/internal/save"
 )
 
+// testHost is the Host header the helpers send: a loopback address, as the
+// browser does for the real UI (httptest's default is "example.com").
+const testHost = "127.0.0.1:8765"
+
 // newTestServer returns a server with no catalog (session-agnostic endpoints do
 // not need one) and an isolated config dir.
 func newTestServer(t *testing.T) *Server {
@@ -23,7 +27,7 @@ func newTestServer(t *testing.T) *Server {
 func get(t *testing.T, s *Server, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	rr := httptest.NewRecorder()
-	s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+	s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "http://"+testHost+path, nil))
 	return rr
 }
 
@@ -95,7 +99,7 @@ func TestConfigAndSavesFlow(t *testing.T) {
 func post(t *testing.T, s *Server, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	rr := httptest.NewRecorder()
-	s.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+	s.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "http://"+testHost+path, strings.NewReader(body)))
 	return rr
 }
 
