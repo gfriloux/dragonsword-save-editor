@@ -28,8 +28,10 @@ var errNoSave = errors.New("no save open — pick one first")
 // (an open Save + its domain Game) is created. The session can be replaced by
 // opening another slot.
 type Server struct {
-	cat *domain.Catalog
-	mux *http.ServeMux
+	cat     *domain.Catalog
+	mux     *http.ServeMux
+	handler http.Handler // mux behind the Host and cross-origin checks
+	guard   hostGuard
 
 	mu      sync.Mutex
 	sv      *save.Save     // nil until a save is opened
@@ -83,10 +85,11 @@ func New(cat *domain.Catalog) *Server {
 	s.mux.HandleFunc("/api/game/familiers", s.needSave(s.handleFamiliers))
 	s.mux.HandleFunc("/api/game/familiers/unlock", s.needSave(s.handleFamilierUnlock))
 	s.mux.HandleFunc("/api/game/familiers/equip", s.needSave(s.handleFamilierEquip))
+	s.handler = s.protect(s.mux)
 	return s
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 
 // needSave wraps a handler so it 409s when no save is open yet.
 func (s *Server) needSave(h http.HandlerFunc) http.HandlerFunc {

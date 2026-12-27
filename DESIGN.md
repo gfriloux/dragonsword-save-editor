@@ -109,6 +109,25 @@ with a per-title checkbox and an unlock-all button (the displayed/favourite titl
 untouched). **SQL brut** is the generic `tb_*` table browser, kept as the power user's
 escape hatch.
 
+## The local server
+
+The UI is served over HTTP on the address given by `-addr` (default: a free port on
+`127.0.0.1`). Any page open in the user's browser can reach that socket too, so the
+server (`internal/web/origin.go`) refuses, with a `403`:
+
+- **every request whose `Host` header is not the listening address** — the listening
+  IP and port, or `localhost` when that IP is a loopback one. This stops DNS
+  rebinding, where a hostile name is made to resolve to `127.0.0.1`. A DNS name other
+  than `localhost` is never accepted; when listening on every interface (`-addr :8080`)
+  any IP literal is.
+- **every state-changing request (anything but GET/HEAD/OPTIONS) sent by a page of
+  another origin**, through the standard library's `http.CrossOriginProtection`
+  (`Sec-Fetch-Site`, else `Origin` compared to `Host`). No handler changes state on a
+  GET; keep it that way.
+
+Clients that send neither `Origin` nor `Sec-Fetch-Site` (curl, scripts) are served as
+long as they address the server by its own address. There is no token and no option.
+
 ## Reverse-engineered facts
 
 The save format was recovered from `DSClient-Win64-Shipping.exe`. The full findings

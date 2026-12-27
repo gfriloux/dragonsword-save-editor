@@ -65,6 +65,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen: %v", err)
 	}
+	// Only requests addressed to this socket are served (see web.SetListenAddr).
+	srv.SetListenAddr(ln.Addr())
 	url := fmt.Sprintf("http://%s/", ln.Addr().String())
 
 	httpd := &http.Server{Handler: srv}
