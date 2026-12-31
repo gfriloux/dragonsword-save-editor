@@ -21,6 +21,7 @@ import (
 type Save struct {
 	db     *sql.DB
 	path   string // original encrypted file
+	pass   string // passphrase the file was opened with, reused by Save
 	salt   []byte
 	tmp    string // temporary plaintext file
 	backup bool   // whether a backup has already been made
@@ -68,7 +69,7 @@ func Open(path, passphrase string) (*Save, error) {
 		os.Remove(tmpPath)
 		return nil, err
 	}
-	return &Save{db: db, path: path, salt: salt, tmp: tmpPath}, nil
+	return &Save{db: db, path: path, pass: passphrase, salt: salt, tmp: tmpPath}, nil
 }
 
 // DB exposes the underlying plaintext database for queries and edits.
@@ -77,8 +78,9 @@ func (s *Save) DB() *sql.DB { return s.db }
 // Path returns the original encrypted file path.
 func (s *Save) Path() string { return s.path }
 
-// Save re-encrypts the current database state and writes it back to the original
-// path, creating a one-time timestamped backup of the original file first.
+// Save re-encrypts the current database state, with the passphrase and salt the
+// file was opened with, and writes it back to the original path, creating a
+// one-time timestamped backup of the original file first.
 func (s *Save) Save() error {
 	if err := s.checkpoint(); err != nil {
 		return err
@@ -87,7 +89,7 @@ func (s *Save) Save() error {
 	if err != nil {
 		return err
 	}
-	enc, err := sqlcipher.Encrypt(plain, sqlcipher.Passphrase, s.salt)
+	enc, err := sqlcipher.Encrypt(plain, s.pass, s.salt)
 	if err != nil {
 		return err
 	}
@@ -142,6 +144,9 @@ func (s *Save) Close() error {
 	return err
 }
 
+// atomicWrite replaces path with data: the bytes go to a temporary file in the
+// same directory, which is then renamed over path. A file being replaced keeps
+// its permission bits (os.CreateTemp alone would leave the result at 0600).
 func atomicWrite(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".dsa-write-*")
@@ -153,6 +158,13 @@ func atomicWrite(path string, data []byte) error {
 		tmp.Close()
 		os.Remove(tmpName)
 		return err
+	}
+	if st, err := os.Stat(path); err == nil {
+		if err := tmp.Chmod(st.Mode().Perm()); err != nil {
+			tmp.Close()
+			os.Remove(tmpName)
+			return err
+		}
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
