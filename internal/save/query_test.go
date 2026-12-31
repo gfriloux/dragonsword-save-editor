@@ -2,6 +2,7 @@ package save
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -490,16 +491,65 @@ func TestUpdateCellErrors(t *testing.T) {
 	}
 }
 
-// A key that matches several rows is reported as an error ("affected N rows,
-// expected 1"). Only the error is asserted here. Today the statement is not
-// rolled back, so the matched rows are modified anyway; that is deliberately
-// left unasserted, so that fixing it does not require touching this test.
-func TestUpdateCellAmbiguousKeyIsAnError(t *testing.T) {
+// A key that matches several rows is refused and leaves every row as it was
+// (issue #10: the rows used to be modified before the error was returned).
+func TestUpdateCellAmbiguousKeyChangesNothing(t *testing.T) {
 	s := newPlainSave(t)
+	before := fixtureDump(t, s)
+
 	if err := s.UpdateCell("tb_log", map[string]any{"MSG": "dup"}, "LVL", 9); err == nil {
 		t.Error("key matching two rows of a table without primary key: no error")
 	}
 	if err := s.UpdateCell("tb_slot", map[string]any{"CHAR_ID": 1}, "ITEM", "x"); err == nil {
 		t.Error("partial composite key matching two rows: no error")
+	}
+
+	if after := fixtureDump(t, s); !reflect.DeepEqual(before, after) {
+		t.Fatalf("a refused UpdateCell changed the database:\n tb_log  %v -> %v\n tb_slot %v -> %v",
+			before["tb_log"], after["tb_log"], before["tb_slot"], after["tb_slot"])
+	}
+}
+
+// A key column that is not a column of the table is refused (issue #10). SQLite
+// reads an unknown double-quoted name in a WHERE clause as a string literal, so
+// {"BOGUS": "BOGUS"} used to become 'BOGUS' = 'BOGUS' and match every row.
+func TestUpdateCellUnknownKeyColumn(t *testing.T) {
+	cases := []struct {
+		name  string
+		table string
+		pk    map[string]any
+		col   string
+	}{
+		// tb_seq holds a single row: the call used to succeed and rewrite it.
+		{"one-row table", "tb_seq", map[string]any{"BOGUS": "BOGUS"}, "V"},
+		// tb_item holds three: the call used to fail after rewriting all of them.
+		{"multi-row table", "tb_item", map[string]any{"BOGUS": "BOGUS"}, "NAME"},
+		{"next to a real key column", "tb_item", map[string]any{"ITEM_ID": 1, "BOGUS": "BOGUS"}, "NAME"},
+		{"column of another table", "tb_item", map[string]any{"SLOT": "SLOT"}, "NAME"},
+		{"value that does not match the name", "tb_seq", map[string]any{"BOGUS": 1}, "V"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newPlainSave(t)
+			before := fixtureDump(t, s)
+			if err := s.UpdateCell(c.table, c.pk, c.col, "pwned"); err == nil {
+				t.Error("UpdateCell returned no error")
+			}
+			if after := fixtureDump(t, s); !reflect.DeepEqual(before, after) {
+				t.Errorf("UpdateCell changed the database:\n before %q\n after  %q",
+					fmt.Sprint(before[c.table]), fmt.Sprint(after[c.table]))
+			}
+		})
+	}
+}
+
+// Column names are matched as SQLite matches them: ignoring ASCII case.
+func TestUpdateCellColumnNameCase(t *testing.T) {
+	s := newPlainSave(t)
+	if err := s.UpdateCell("tb_item", map[string]any{"item_id": 2}, "qty", 42); err != nil {
+		t.Fatal(err)
+	}
+	if got := queryOne[int](t, s, `SELECT QTY FROM tb_item WHERE ITEM_ID = 2`); got != 42 {
+		t.Errorf("QTY of item 2 = %d, want 42", got)
 	}
 }
