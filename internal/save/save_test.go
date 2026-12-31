@@ -313,6 +313,39 @@ func TestCloseWithoutSaveDiscardsEdits(t *testing.T) {
 	}
 }
 
+// When the checkpoint before the write-back fails, Save stops there: no backup,
+// and the encrypted file is left as it was (issue #12: the error used to be
+// dropped and Save went on). A closed handle is the way to make it fail.
+func TestSaveStopsOnCheckpointError(t *testing.T) {
+	path := newEncryptedFixture(t, sqlcipher.Passphrase, bytes.Repeat([]byte{0x55}, sqlcipher.SaltSize))
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path, "")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Save(); err == nil {
+		t.Error("Save on an unusable database returned no error")
+	}
+	now, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(now, original) {
+		t.Error("the encrypted file was rewritten")
+	}
+	if n := globCount(t, path+".*.bak"); n != 0 {
+		t.Errorf("%d backup(s) made, want 0", n)
+	}
+}
+
 func TestOpenErrors(t *testing.T) {
 	dir := t.TempDir()
 	tmpBefore := globCount(t, filepath.Join(os.TempDir(), "dsa-save-*.db"))
