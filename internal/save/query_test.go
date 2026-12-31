@@ -447,19 +447,41 @@ func TestUpdateCellCompositePrimaryKey(t *testing.T) {
 func TestUpdateCellWithoutPrimaryKey(t *testing.T) {
 	s := newPlainSave(t)
 	// A table without a primary key is addressed by whatever columns single out
-	// one row...
+	// one row.
 	if err := s.UpdateCell("tb_log", map[string]any{"MSG": "boot"}, "LVL", 9); err != nil {
 		t.Fatal(err)
 	}
 	if got := queryOne[int](t, s, `SELECT LVL FROM tb_log WHERE MSG = 'boot'`); got != 9 {
 		t.Errorf("LVL of boot = %d, want 9", got)
 	}
-	// ...or by SQLite's implicit rowid.
-	if err := s.UpdateCell("tb_log", map[string]any{"rowid": 2}, "MSG", "second"); err != nil {
+}
+
+// The implicit rowid is not a column of the table, so it is not a key column
+// either (it would be read as the string 'rowid' on a WITHOUT ROWID table).
+// A column the table declares under that name is a column like any other.
+func TestUpdateCellRowid(t *testing.T) {
+	s := newPlainSave(t)
+	before := fixtureDump(t, s)
+	for _, alias := range []string{"rowid", "ROWID", "oid", "_rowid_"} {
+		if err := s.UpdateCell("tb_log", map[string]any{alias: 2}, "MSG", "second"); err == nil {
+			t.Errorf("key column %q: no error", alias)
+		}
+	}
+	if after := fixtureDump(t, s); !reflect.DeepEqual(before, after) {
+		t.Fatal("a refused UpdateCell changed the database")
+	}
+
+	if _, err := s.Exec(`CREATE TABLE tb_own (rowid TEXT PRIMARY KEY, V TEXT) WITHOUT ROWID`); err != nil {
 		t.Fatal(err)
 	}
-	if got := queryOne[string](t, s, `SELECT MSG FROM tb_log WHERE rowid = 2`); got != "second" {
-		t.Errorf("MSG of rowid 2 = %q, want %q", got, "second")
+	if _, err := s.Exec(`INSERT INTO tb_own VALUES ('a', 'x'), ('b', 'y')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateCell("tb_own", map[string]any{"rowid": "b"}, "V", "z"); err != nil {
+		t.Fatal(err)
+	}
+	if got := queryOne[string](t, s, `SELECT group_concat(V) FROM tb_own`); got != "x,z" {
+		t.Errorf("tb_own = %q, want x,z", got)
 	}
 }
 
