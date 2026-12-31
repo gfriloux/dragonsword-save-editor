@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -378,5 +380,101 @@ func TestAtomicWrite(t *testing.T) {
 	// A target whose directory does not exist fails without creating anything.
 	if err := atomicWrite(filepath.Join(dir, "nope", "out.db"), []byte("x")); err == nil {
 		t.Error("atomicWrite into a missing directory returned no error")
+	}
+}
+
+// A save opened with a passphrase of its own is written back with that
+// passphrase, not with the game's constant (issue #11).
+func TestSaveKeepsCustomPassphrase(t *testing.T) {
+	const passphrase = "not the game's passphrase"
+	path := newEncryptedFixture(t, passphrase, bytes.Repeat([]byte{0x33}, sqlcipher.SaltSize))
+
+	s, err := Open(path, passphrase)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := s.UpdateCell("tb_item", map[string]any{"ITEM_ID": 1}, "QTY", 4321); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if s3, err := Open(path, ""); err == nil {
+		s3.Close()
+		t.Error("the written file opens with the game's passphrase")
+	}
+	s2, err := Open(path, passphrase)
+	if err != nil {
+		t.Fatalf("reopen with the passphrase it was opened with: %v", err)
+	}
+	defer s2.Close()
+	var qty int
+	if err := s2.DB().QueryRow(`SELECT QTY FROM tb_item WHERE ITEM_ID = 1`).Scan(&qty); err != nil {
+		t.Fatal(err)
+	}
+	if qty != 4321 {
+		t.Fatalf("QTY = %d after reopen, want 4321", qty)
+	}
+}
+
+// Replacing a file keeps its permission bits (issue #11: the temporary file's
+// 0600 used to replace them).
+func TestAtomicWriteKeepsMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not meaningful on Windows")
+	}
+	dir := t.TempDir()
+	for _, mode := range []os.FileMode{0o644, 0o600, 0o664, 0o444} {
+		path := filepath.Join(dir, fmt.Sprintf("out-%o.db", mode))
+		if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Chmod, because WriteFile's mode goes through the umask.
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := atomicWrite(path, []byte("new")); err != nil {
+			t.Fatalf("mode %o: %v", mode, err)
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.Mode().Perm(); got != mode {
+			t.Errorf("mode after atomicWrite = %o, want %o", got, mode)
+		}
+		if got, _ := os.ReadFile(path); string(got) != "new" {
+			t.Errorf("mode %o: content = %q", mode, got)
+		}
+	}
+}
+
+// The same through Save, on an encrypted file.
+func TestSaveKeepsFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not meaningful on Windows")
+	}
+	path := newEncryptedFixture(t, sqlcipher.Passphrase, bytes.Repeat([]byte{0x44}, sqlcipher.SaltSize))
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path, "")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	if err := s.Save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Mode().Perm(); got != 0o644 {
+		t.Errorf("mode after Save = %o, want 644", got)
 	}
 }
