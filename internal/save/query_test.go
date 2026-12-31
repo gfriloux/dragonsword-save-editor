@@ -146,6 +146,29 @@ func TestTables(t *testing.T) {
 	}
 }
 
+// Only SQLite's reserved prefix "sqlite_" is hidden. A user table whose name
+// merely starts with "sqlite" is listed (issue #12: the underscore of the LIKE
+// pattern used to match any character).
+func TestTablesNamedLikeSqlite(t *testing.T) {
+	s := newPlainSave(t)
+	for _, name := range []string{"sqlite", "sqlitex", "SqliteStats", "sqlite1_data"} {
+		if _, err := s.Exec(`CREATE TABLE ` + name + ` (a)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.Tables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"SqliteStats", "sqlite", "sqlite1_data", "sqlitex",
+		"tb_item", "tb_log", "tb_many", "tb_seq", "tb_slot",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Tables() = %v, want %v", got, want)
+	}
+}
+
 func TestTablesEmptyDatabase(t *testing.T) {
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "empty.db"))
 	if err != nil {

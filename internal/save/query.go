@@ -16,9 +16,11 @@ type Column struct {
 	PrimaryKey   bool   `json:"primaryKey"`
 }
 
-// Tables returns the user tables in the save, sorted alphabetically.
+// Tables returns the user tables in the save, sorted alphabetically. SQLite's
+// own tables, whose names start with the reserved prefix "sqlite_", are left out.
 func (s *Save) Tables() ([]string, error) {
-	rows, err := s.db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	// The underscore is escaped: bare, it is LIKE's "any one character".
+	rows, err := s.db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}

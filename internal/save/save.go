@@ -103,13 +103,14 @@ func (s *Save) Save() error {
 }
 
 // checkpoint forces SQLite to flush committed pages to the temp file.
+//
+// Open puts the database in rollback-journal mode, where every commit already
+// leaves the main file up to date and PRAGMA wal_checkpoint has nothing to do
+// (it would matter if WAL were ever used). It still succeeds there, so an error
+// means the handle is unusable and the temp file must not be written back.
 func (s *Save) checkpoint() error {
-	// A no-op transaction commit ensures the main db file is up to date under the
-	// rollback journal; PRAGMA wal_checkpoint is harmless if WAL were ever used.
-	if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
-		// ignore: not in WAL mode
-	}
-	return nil
+	_, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+	return err
 }
 
 func (s *Save) makeBackup() error {
