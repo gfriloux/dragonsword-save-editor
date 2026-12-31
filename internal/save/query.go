@@ -117,7 +117,12 @@ func (s *Save) Rows(table string, limit, offset int) (cols []string, data [][]an
 }
 
 // UpdateCell sets column col to value on the row identified by the primary-key
-// map pk. It requires the update to affect exactly one row.
+// map pk. It changes exactly one row or nothing: the update runs in a
+// transaction that is rolled back unless it affected a single row.
+//
+// col and the keys of pk must be columns of the table. They are resolved
+// against the schema first, because SQLite reads an unknown double-quoted name
+// in a WHERE clause as a string literal instead of failing.
 func (s *Save) UpdateCell(table string, pk map[string]any, col string, value any) error {
 	if !validIdent(table) || !validIdent(col) {
 		return fmt.Errorf("invalid identifier")
@@ -133,17 +138,47 @@ func (s *Save) UpdateCell(table string, pk map[string]any, col string, value any
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+
+	columns, err := s.Columns(table)
+	if err != nil {
+		return err
+	}
+	if len(columns) == 0 {
+		return fmt.Errorf("unknown table %q", table)
+	}
+	// declared returns the column name as the schema spells it. SQLite matches
+	// column names ignoring ASCII case, so the same rule applies here.
+	declared := func(name string) (string, bool) {
+		for _, c := range columns {
+			if strings.EqualFold(c.Name, name) {
+				return c.Name, true
+			}
+		}
+		return "", false
+	}
+	target, ok := declared(col)
+	if !ok {
+		return fmt.Errorf("table %q has no column %q", table, col)
+	}
 	where := make([]string, len(keys))
 	args := []any{value}
 	for i, k := range keys {
-		where[i] = quoteIdent(k) + " = ?"
-	}
-	for _, k := range keys {
+		name, ok := declared(k)
+		if !ok {
+			return fmt.Errorf("table %q has no key column %q", table, k)
+		}
+		where[i] = quoteIdent(name) + " = ?"
 		args = append(args, pk[k])
 	}
 	q := fmt.Sprintf("UPDATE %s SET %s = ? WHERE %s",
-		quoteIdent(table), quoteIdent(col), strings.Join(where, " AND "))
-	res, err := s.db.Exec(q, args...)
+		quoteIdent(table), quoteIdent(target), strings.Join(where, " AND "))
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op once committed
+	res, err := tx.Exec(q, args...)
 	if err != nil {
 		return err
 	}
@@ -154,7 +189,7 @@ func (s *Save) UpdateCell(table string, pk map[string]any, col string, value any
 	if n != 1 {
 		return fmt.Errorf("update affected %d rows, expected 1", n)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // Exec runs an arbitrary statement (used by higher-level helpers and power users).
